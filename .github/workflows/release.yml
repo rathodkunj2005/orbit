@@ -1,0 +1,54 @@
+name: Publish app release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify architecture
+        run: test "$(uname -m)" = arm64
+      - name: Test
+        run: swift test
+      - name: Build release
+        env:
+          ORBIT_OUTPUT_DIR: dist
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ./build-app.sh
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' dist/Orbit.app/Contents/Info.plist)
+          test "v$VERSION" = "$RELEASE_TAG"
+          test "$(lipo -archs dist/Orbit.app/Contents/MacOS/Orbit)" = arm64
+          cd dist
+          shasum -a 256 -c SHA256SUMS.txt
+      - name: Publish ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          NOTES="docs/releases/$RELEASE_TAG.md"
+          if [[ ! -f "$NOTES" ]]; then
+            NOTES="$RUNNER_TEMP/orbit-release.md"
+            cat > "$NOTES" <<'TEXT'
+          Download **Orbit-macOS.zip**, unzip it, and move **Orbit.app** to Applications.
+
+          Requires Apple Silicon and macOS 14 or later. Locally signed; not Apple-notarized. See the README for first-open instructions and known limits.
+          TEXT
+          fi
+          gh release create "$RELEASE_TAG" dist/Orbit-macOS.zip dist/SHA256SUMS.txt --verify-tag --title "Orbit ${RELEASE_TAG#v}" --notes-file "$NOTES"
