@@ -123,7 +123,12 @@ final class DiskCatalog: @unchecked Sendable {
     }
     private func withProject(_ node: DiskNode) throws -> DiskNode {
         var result = node
-        result.project = try strings("SELECT path FROM projects WHERE ?=path OR substr(?,1,length(path)+1)=path||'/' ORDER BY length(path) DESC LIMIT 1", [node.id, node.id]).first?.first
+        var ancestor = node.isDirectory ? node.url : node.url.deletingLastPathComponent()
+        while true {
+            if try !strings("SELECT path FROM projects WHERE path=?", [ancestor.path]).isEmpty { result.project = ancestor.path; break }
+            if ancestor.path == "/" { break }
+            ancestor.deleteLastPathComponent()
+        }
         return result
     }
     func node(at path: String) throws -> DiskNode? {
@@ -220,6 +225,40 @@ final class DiskCatalog: @unchecked Sendable {
         }
     }
     func issues() throws -> [ScanIssue] { try strings("SELECT path,reason FROM issues LIMIT 200").map { ScanIssue(path: $0[0], reason: $0[1]) } }
+    /// Remove obsolete filesystem mirrors without discarding the canonical scan or resume queue.
+    @discardableResult func repairStartupAliases() throws -> Int {
+        guard var state = try state(), state.rootPath == "/" else { return 0 }
+        guard try strings("SELECT value FROM metadata WHERE key='alias-policy'").first?.first != "2" else { return 0 }
+        let removed = try transaction {
+            var removed = 0
+            for path in DiskScanner.mirrorRoots {
+                let prefix = path + "/"
+                let totals = try strings("SELECT bytes,files FROM nodes WHERE path=?", [path]).first
+                for table in ["nodes", "pending", "projects", "issues"] {
+                    try execute("DELETE FROM \(table) WHERE path>=? AND path<?", [prefix, prefix + "\u{10ffff}"])
+                    if table == "nodes" { removed += Int(sqlite3_changes(db)) }
+                    try execute("DELETE FROM \(table) WHERE path=?", [path])
+                    if table == "nodes" { removed += Int(sqlite3_changes(db)) }
+                }
+                if let totals {
+                    try addTotals(bytes: -(Int64(totals[0]) ?? 0), files: -(Int(totals[1]) ?? 0), from: "/", rootPath: "/")
+                }
+            }
+            state.items = max(1, state.items - removed); state.excluded += removed; state.updated = Date()
+            try save(state)
+            try execute("INSERT OR REPLACE INTO metadata VALUES('alias-policy','2')")
+            if removed > 0 { try execute("INSERT OR REPLACE INTO metadata VALUES('needs-compaction','1')") }
+            return removed
+        }
+        return removed
+    }
+    func compactIfNeeded() throws {
+        guard try strings("SELECT value FROM metadata WHERE key='needs-compaction'").first?.first == "1" else { return }
+        try execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        try execute("VACUUM")
+        try execute("DELETE FROM metadata WHERE key='needs-compaction'")
+        try execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    }
     func nextDirectory() throws -> String? { try strings("SELECT path FROM pending ORDER BY priority,depth DESC,path LIMIT 1").first?.first }
 }
 
@@ -230,6 +269,7 @@ enum CatalogScanner {
         let catalog = try DiskCatalog(url: database)
         if !resume { try catalog.reset(root: root) }
         else if try catalog.state() == nil { try catalog.reset(root: root) }
+        try catalog.repairStartupAliases()
         guard var state = try catalog.state() else { throw ScheduleError.message("Missing scan state") }
         let start = Date()
         var lastProgress = Date.distantPast

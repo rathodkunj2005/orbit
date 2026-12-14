@@ -61,6 +61,7 @@ enum MapLayout {
 
 struct MapView: View {
     let node: DiskNode
+    var protectionRoot: DiskNode? = nil
     let select: (DiskNode) -> Void
     @State private var pointer: CGPoint?
     var body: some View {
@@ -74,7 +75,7 @@ struct MapView: View {
             }
             ForEach(segments) { segment in
                 segment.shape
-                    .fill(segment.color.opacity(hovered == nil || hovered?.id == segment.id ? 1 - Double(segment.depth) * 0.16 : 0.38))
+                    .fill((protectionRoot.flatMap { CleanupPolicy.protectionReason(segment.node, root: $0) } == nil ? segment.color : Color.red).opacity(hovered == nil || hovered?.id == segment.id ? 1 - Double(segment.depth) * 0.16 : 0.38))
                     .allowsHitTesting(false)
                     .accessibilityElement()
                     .accessibilityLabel("\(segment.node.name), \(sizeString(segment.node.bytes))")
@@ -84,6 +85,9 @@ struct MapView: View {
             VStack(spacing: 6) {
                 Image(systemName: hover?.isDirectory == false ? "doc" : "internaldrive").font(.system(size: 17, weight: .light)).foregroundStyle(.secondary)
                 Text(sizeString((hover ?? node).bytes)).font(.system(size: 21, weight: .semibold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+                if let hover, let protectionRoot, CleanupPolicy.protectionReason(hover, root: protectionRoot) != nil {
+                    Label("Protected", systemImage: "lock.fill").font(.system(size: 10)).foregroundStyle(.red)
+                }
                 Text(hover?.name ?? "in this folder").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
             }.frame(width: 100).allowsHitTesting(false)
         }

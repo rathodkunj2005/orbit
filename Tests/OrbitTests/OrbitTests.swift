@@ -93,6 +93,10 @@ final class OrbitTests: XCTestCase {
         XCTAssertFalse(store.scanning)
         XCTAssertTrue(store.hasResults)
         XCTAssertEqual(store.root.bytes, 4096)
+        for _ in 0..<100 {
+            if !store.loadingBrowser { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(store.items.first?.name, "real-test.bin")
         store.startAutomaticScan()
         XCTAssertFalse(store.scanning, "Opening another window must not restart the scan")

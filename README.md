@@ -9,7 +9,7 @@ Orbit is a native SwiftUI cleanup app for macOS 14 or later. Scan folders, explo
 
 ## Run
 
-Click **Download for macOS** above, unzip **Orbit-macOS.zip**, move **Orbit.app** to Applications, and open it. On its first launch, Orbit scans your startup disk and saves every completed directory to a local SQLite catalog. Later launches immediately restore the saved map. An interrupted scan resumes its remaining directories; a completed scan stays available until you choose to refresh it. **Scan folder** (⌘O) is available when you want to narrow the scan or inspect another volume.
+Click **Download for macOS** above, unzip **Orbit-macOS.zip**, move **Orbit.app** to Applications, and open it. On its first launch, Orbit scans your startup disk and saves every completed directory to a local SQLite catalog. Later launches immediately restore the saved map. An interrupted scan resumes its remaining directories (or stays paused while you review a restored cleanup queue); a completed scan stays available until you choose to refresh it. **Scan folder** (⌘O) is available when you want to narrow the scan or inspect another volume.
 
 macOS may ask for folder access. Unreadable locations are reported in the window; **Review access** lists the paths and errors. To include protected folders, enable Orbit in System Settings → Privacy & Security → Full Disk Access, then rescan. Launching another window does not restart an existing scan. The scheduled-cleanup helper runs without starting a disk scan.
 
@@ -35,11 +35,15 @@ shasum -a 256 -c SHA256SUMS.txt
 
 Building on an Intel Mac produces an Intel binary; the prebuilt release is Apple Silicon only.
 
+The disk summary reports physical used/free/capacity separately from the logical file-size map. Sparse VM images, cloud placeholders, hard links and APFS clones can make logical totals differ from occupied space. Version 0.4.1 removes hidden filesystem mirror paths from existing indexes without restarting the scan and compacts the repaired cache.
+
 ## Explore and clean up
 
 - Click map segments or folder names to drill down. Use the back button or ⌘[ to return.
 - Search matches file names recursively beneath the current folder. Large files means at least 100 MB; old files means modified more than 90 days ago.
 - Right-click an item to reveal it in Finder or queue it. Parent folder selections replace their queued descendants.
+- Known system, application, home-root and credential paths show a red **Protected** label and cannot be selected for cleanup. Other personal folders still require your judgment; rebuildable candidates have a specific explanation.
+- Cleanup choices survive app restarts. Failed items stay in review with an inline reason. **Update selected metadata** rechecks those items without rescanning the disk; review again before confirming. Successfully trashed items are removed from the queue and AI selection.
 - Open **Cleanup queue** (⇧⌘K), review each full path, then confirm **Move to Trash**. Queued folders include all their contents. You can queue items while scanning. Confirmed cleanup stops the scanner, revalidates items, moves them to Trash, and updates the saved catalog without starting another full scan.
 - Removed files can be restored through Finder's Trash until it is emptied. Orbit never empties Trash. Moving files to Trash does not immediately reclaim disk space.
 - Export the current folder's recursive file list as CSV using the share button or ⇧⌘E.

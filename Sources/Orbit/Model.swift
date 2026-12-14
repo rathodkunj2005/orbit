@@ -1,6 +1,6 @@
 import Foundation
 
-struct DiskNode: Identifiable, Sendable, Equatable {
+struct DiskNode: Identifiable, Sendable, Equatable, Codable {
     var id: String { url.path }
     let url: URL
     let name: String
@@ -49,8 +49,9 @@ extension DiskNode {
 enum DiskScanner {
     // These paths duplicate the startup filesystem through firmlinks, mount remote
     // volumes, or expose devices. Explicit folder scans can still target a volume.
+    static let mirrorRoots = ["/.nofollow", "/.resolve", "/.vol", "/.file"]
     static func excludesFromStartupScan(_ url: URL, root: URL) -> Bool {
-        root.path == "/" && ["/System/Volumes", "/Volumes", "/dev", "/Network", "/net"].contains(url.path)
+        root.path == "/" && (["/System/Volumes", "/Volumes", "/dev", "/Network", "/net"] + mirrorRoots).contains(where: { url.path == $0 || url.path.hasPrefix($0 + "/") })
     }
     static func scan(_ root: URL, progressInterval: TimeInterval = 0.4, progress: @Sendable (ScanProgress) -> Void = { _ in }) throws -> ScanResult {
         try Task.checkCancellation()
@@ -61,16 +62,26 @@ enum DiskScanner {
 }
 
 enum CleanupPolicy {
-    static func canQueue(_ node: DiskNode, root: DiskNode) -> Bool {
+    static func protectionReason(_ node: DiskNode, root: DiskNode) -> String? {
         let path = node.url.standardizedFileURL.path
         let base = root.url.standardizedFileURL.path
-        let protected = ["/System", "/Library", "/usr", "/bin", "/sbin", "/private", "/Applications", "/dev", "/etc", "/var"]
-        guard path != base, path.hasPrefix(base == "/" ? "/" : base + "/") else { return false }
-        guard !protected.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return false }
+        let protected = ["/System", "/Library", "/usr", "/bin", "/sbin", "/private", "/Applications", "/dev", "/etc", "/var", "/Volumes", "/Network", "/net"] + DiskScanner.mirrorRoots
+        if protected.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return "Protected · macOS, applications or filesystem alias" }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        guard path != "/Users", path != "/Volumes", path != home, !home.hasPrefix(path + "/") else { return false }
-        return !path.contains("/Library/") && !path.hasSuffix("/Library")
+        let parts = node.url.standardizedFileURL.pathComponents
+        if parts.count >= 3, parts[1] == "Users" {
+            if parts.count == 3 { return "Protected · user home folder" }
+            if ["Library", ".ssh", ".gnupg", ".Trash"].contains(parts[3]) { return "Protected · settings, credentials or app data" }
+        }
+        if path == base || path == "/" || path == "/Users" || path == home || home.hasPrefix(path + "/") { return "Protected · root or home folder" }
+        for folder in ["Library", ".ssh", ".gnupg", ".Trash"] {
+            let prefix = home + "/" + folder
+            if path == prefix || path.hasPrefix(prefix + "/") { return "Protected · settings, credentials or app data" }
+        }
+        if !path.hasPrefix(base == "/" ? "/" : base + "/") { return "Protected · outside this scan" }
+        return nil
     }
+    static func canQueue(_ node: DiskNode, root: DiskNode) -> Bool { protectionReason(node, root: root) == nil }
     static func adding(_ node: DiskNode, to queue: [DiskNode]) -> [DiskNode] {
         if queue.contains(where: { node.id == $0.id || node.id.hasPrefix($0.id + "/") }) { return queue }
         return queue.filter { !$0.id.hasPrefix(node.id + "/") } + [node]

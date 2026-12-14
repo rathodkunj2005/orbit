@@ -154,6 +154,7 @@ final class CatalogTests: XCTestCase {
         store.startAutomaticScan()
         let file = try XCTUnwrap(store.catalog?.files(under: disk.url.path).first)
         let before = store.root.bytes
+        store.selectAdvisorItems([file])
         try store.queueAdvisorItems([file])
         let destination = base.appendingPathComponent("simulated-trash")
         store.trashReviewed { try FileManager.default.moveItem(at: $0, to: destination) }
@@ -161,6 +162,8 @@ final class CatalogTests: XCTestCase {
         XCTAssertNil(store.error)
         XCTAssertFalse(store.scanning)
         XCTAssertTrue(store.queue.isEmpty)
+        XCTAssertTrue(store.advisorSelection.isEmpty)
+        XCTAssertTrue(store.selected.isEmpty)
         XCTAssertEqual(store.root.bytes, before - file.bytes)
         let reopened = OrbitStore(startupURL: disk.url, catalogDirectory: cache)
         reopened.startAutomaticScan()

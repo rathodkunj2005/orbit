@@ -17,6 +17,12 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
                         heading
+                        if let usage = store.volume {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Disk: \(sizeString(usage.used)) used · \(sizeString(usage.free)) free · \(sizeString(usage.capacity)) capacity").font(.system(size: 13, weight: .medium)).monospacedDigit()
+                                Text("The map shows logical file sizes. Sparse images, hard links and APFS clones can share or reserve space; map totals are not physical disk usage or guaranteed savings.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         if store.inaccessibleCount > 0 {
                             HStack {
                                 Label("\(store.inaccessibleCount) locations could not be read. Some folders may need Full Disk Access.", systemImage: "lock.trianglebadge.exclamationmark")
@@ -34,7 +40,7 @@ struct ContentView: View {
                         }
                         fileBrowser
                         } else {
-                            ContentUnavailableView(store.scanning ? "Reading your disk…" : "No scan results", systemImage: "internaldrive", description: Text(store.scanning ? "Orbit is scanning automatically. Real folders and their sizes will appear here." : "Rescan to try again. Protected folders may require Full Disk Access.")).frame(maxWidth: .infinity, minHeight: 350)
+                            ContentUnavailableView(store.restoringScan ? "Opening your saved scan…" : store.scanning ? "Reading your disk…" : "No scan results", systemImage: "internaldrive", description: Text(store.restoringScan ? "Your cleanup choices are preserved." : store.scanning ? "Orbit is scanning automatically. Real folders and their sizes will appear here." : "Rescan to try again. Protected folders may require Full Disk Access.")).frame(maxWidth: .infinity, minHeight: 350)
                         }
                     }.padding(30)
                 }
@@ -62,9 +68,7 @@ struct ContentView: View {
         }) { AdvisorView().environmentObject(store) }
         .sheet(isPresented: $store.showAccessDetails) { AccessDetailsView().environmentObject(store) }
         .quickLookPreview($previewURL)
-        .onChange(of: store.filter) { store.selected = store.filter == "AI selection" ? Set(store.advisorSelection.map(\.id)) : [] }
-        .onChange(of: store.grouping) { store.selected = [] }
-        .onChange(of: store.current.id) { if store.filter != "AI selection" { store.selected = [] }; store.cancelDuplicates() }
+        .onChange(of: store.current.id) { store.cancelDuplicates() }
         .alert("Compare file contents?", isPresented: $confirmDuplicates) {
             Button("Cancel", role: .cancel) { }
             Button("Find Duplicates") { store.findDuplicates() }
@@ -108,7 +112,7 @@ struct ContentView: View {
                 Label("Your files stay yours", systemImage: "lock.shield").font(.system(size: 12, weight: .medium))
                 Text("Scanning stays on your Mac.\nAI advice uses your chosen CLI.").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10)).padding(14)
-            HStack { Text("Orbit"); Spacer(); Text("v0.4") }.font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 24).padding(.bottom, 18)
+            HStack { Text("Orbit"); Spacer(); Text("v0.4.1") }.font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 24).padding(.bottom, 18)
         }.background(.regularMaterial)
     }
     func nav(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
@@ -146,6 +150,7 @@ struct ContentView: View {
             if store.scanning {
                 VStack(alignment: .trailing, spacing: 6) { ProgressView().controlSize(.small); Text("\(store.scannedCount.formatted()) items · \(sizeString(store.scanBytes))").font(.caption); Button("Stop scan", action: store.cancel) }
             } else {
+                Button("Resume scan") { store.scan(store.root.url, resume: true) }.disabled(store.restoredSnapshot == false)
                 Button(action: store.refreshCurrentFolder) { Label(store.trail.isEmpty ? "Rescan" : "Refresh folder", systemImage: "arrow.clockwise") }
             }
         }
@@ -157,7 +162,7 @@ struct ContentView: View {
                 Spacer()
                 Text("Logical size").font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            MapView(node: store.current, select: store.navigate).frame(height: 290)
+            MapView(node: store.current, protectionRoot: store.root, select: store.navigate).frame(height: 290)
             Label("Click a segment to explore. Hover for details.", systemImage: "cursorarrow.rays").font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -170,7 +175,7 @@ struct ContentView: View {
                     VStack(spacing: 8) {
                         HStack(spacing: 8) {
                             RoundedRectangle(cornerRadius: 3).fill(chartColors[index % chartColors.count]).frame(width: 9, height: 9)
-                            Text(node.name).lineLimit(1)
+                            Text(node.name).foregroundStyle(CleanupPolicy.canQueue(node, root: store.root) ? Color.primary : Color.red).lineLimit(1)
                             Spacer(minLength: 5)
                             Text(sizeString(node.bytes)).fontWeight(.medium)
                             Image(systemName: node.isDirectory ? "chevron.right" : "doc").font(.system(size: 9)).foregroundStyle(.tertiary)
@@ -204,7 +209,7 @@ struct ContentView: View {
                 Picker("Group by", selection: $store.grouping) {
                     Text("Items").tag("Items"); Text("Project").tag("Project"); Text("Kind").tag("Kind")
                 }.pickerStyle(.segmented).frame(width: 230)
-                Button("Select visible") { store.selected = Set(store.items.prefix(300).map(\.id)) }
+                Button("Select visible") { store.selected.formUnion(store.items.prefix(300).filter { CleanupPolicy.canQueue($0, root: store.root) }.map(\.id)) }
                 Button("Clear") { store.selected = [] }.disabled(store.selected.isEmpty)
                 Spacer()
                 Text("\(store.selected.count) selected").font(.caption).foregroundStyle(.secondary)
@@ -213,6 +218,7 @@ struct ContentView: View {
             }.font(.system(size: 11)).padding(.bottom, 12)
             HStack { Text("Name"); Spacer(); Text("Size ↓").frame(width: 90, alignment: .trailing); Text("Modified").frame(width: 95, alignment: .trailing); Text("Queue").frame(width: 50) }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             Divider()
+            if store.loadingBrowser { ProgressView("Loading files…").controlSize(.small).padding(12) }
             if store.items.isEmpty {
                 ContentUnavailableView("No matching files", systemImage: "doc.text.magnifyingglass", description: Text("Try a different search or filter.")).frame(height: 160)
             } else {
@@ -230,12 +236,14 @@ struct ContentView: View {
     }
     func fileRow(_ node: DiskNode) -> some View {
         HStack(spacing: 10) {
-            Toggle("Select \(node.name)", isOn: Binding(get: { store.selected.contains(node.id) }, set: { if $0 { store.selected.insert(node.id) } else { store.selected.remove(node.id) } })).toggleStyle(.checkbox).labelsHidden().frame(width: 18)
+            Toggle("Select \(node.name)", isOn: Binding(get: { store.selected.contains(node.id) }, set: { if $0 { store.selected.insert(node.id) } else { store.selected.remove(node.id) } })).toggleStyle(.checkbox).labelsHidden().frame(width: 18).disabled(!CleanupPolicy.canQueue(node, root: store.root))
             Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill").foregroundStyle(node.isDirectory ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.6)).font(.system(size: 19)).frame(width: 24)
             Button { store.navigate(node) } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(node.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    if let hint = node.cleanupHint {
+                    if let reason = CleanupPolicy.protectionReason(node, root: store.root) {
+                        Label(reason, systemImage: "lock.shield.fill").font(.system(size: 10)).foregroundStyle(.red).lineLimit(1)
+                    } else if let hint = node.cleanupHint {
                         Label(hint, systemImage: "arrow.triangle.2.circlepath").font(.system(size: 10)).foregroundStyle(.green).lineLimit(1).help(hint + ". Review before deleting.")
                     }
                     if !store.search.isEmpty || store.filter != "All items" { Text(node.url.deletingLastPathComponent().path).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
@@ -280,8 +288,13 @@ struct ReviewView: View {
                 List {
                     ForEach(store.queue) { node in
                         HStack {
-                            Image(systemName: node.isDirectory ? "folder" : "doc").foregroundStyle(.purple)
-                            VStack(alignment: .leading) { Text(node.name); Text(node.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                            Image(systemName: store.protectionReason(node) == nil ? (node.isDirectory ? "folder" : "doc") : "lock.shield.fill").foregroundStyle(store.protectionReason(node) == nil ? .purple : .red)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(node.name)
+                                Text(node.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                if let reason = store.protectionReason(node) { Text(reason).font(.caption).foregroundStyle(.red) }
+                                if let failure = store.queueFailures[node.id] { Text(failure).font(.caption).foregroundStyle(.orange) }
+                            }
                             Spacer(); Text(sizeString(node.bytes)).monospacedDigit()
                             Button { store.queue.removeAll { $0.id == node.id } } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).help("Remove from queue")
                         }.padding(.vertical, 6)
@@ -289,6 +302,14 @@ struct ReviewView: View {
                 }.listStyle(.inset).frame(height: 260)
             }
             Divider()
+            if !store.queue.isEmpty {
+                if store.queue.contains(where: { store.protectionReason($0) != nil }) {
+                    Label("Protected items cannot be deleted.", systemImage: "lock.shield.fill").foregroundStyle(.red)
+                    Button("Remove protected items from queue") { store.queue.removeAll { store.protectionReason($0) != nil } }
+                }
+                Button(store.rechecking ? "Updating metadata…" : "Update selected metadata") { store.recheckQueue() }.disabled(store.rechecking || store.cleaning)
+                Text("Use this if an item changed since scanning. Folder sizes stay from the saved scan. Your choices remain queued until you remove them or move them to Trash.").font(.caption).foregroundStyle(.secondary)
+            }
             if !store.queue.isEmpty {
                 Toggle("Schedule this cleanup", isOn: $schedule)
                 if schedule {
@@ -300,7 +321,7 @@ struct ReviewView: View {
                 VStack(alignment: .leading, spacing: 4) { Text(sizeString(store.queueBytes)).font(.title2.weight(.semibold)); Text("\(store.queue.count) items queued").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Keep Exploring") { store.review = false }.keyboardShortcut(.cancelAction)
-                Button(store.cleaning ? "Moving…" : schedule ? "Schedule Cleanup…" : "Move to Trash…", role: .destructive) { confirm = true }.disabled(store.queue.isEmpty || store.cleaning)
+                Button(store.cleaning ? "Moving…" : schedule ? "Schedule Cleanup…" : "Move to Trash…", role: .destructive) { confirm = true }.disabled(store.queue.isEmpty || store.cleaning || store.rechecking || store.restoringScan || store.queue.contains { store.protectionReason($0) != nil })
             }
         }.padding(28).frame(width: 660)
             .alert(schedule ? "Schedule moving these files to Trash?" : "Move \(store.queue.count) items to Trash?", isPresented: $confirm) {
